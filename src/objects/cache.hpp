@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 
@@ -29,6 +30,7 @@ class Cache {
 private:
     std::unordered_map<str, json> cache;
     std::optional<std::filesystem::path> cache_file_path;
+    mutable std::mutex mutex_;
 
 public:
     explicit Cache(std::optional<std::filesystem::path> cache_file) :

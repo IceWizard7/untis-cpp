@@ -22,6 +22,8 @@ std::optional<double> Cache::cache_file_last_changed() const {
 }
 
 std::optional<json> Cache::get_json(const str &key) const {
+    std::lock_guard lock(mutex_);
+
     const auto it = cache.find(key);
 
     if (it == cache.end()) {
@@ -32,14 +34,20 @@ std::optional<json> Cache::get_json(const str &key) const {
 }
 
 void Cache::set_json(const str &key, json value) {
+    std::lock_guard lock(mutex_);
+
     cache[key] = std::move(value);
 }
 
 void Cache::clear_cache() {
+    std::lock_guard lock(mutex_);
+
     cache.clear();
 }
 
 void Cache::read_cache_from_file() {
+    std::lock_guard lock(mutex_);
+
     if (!cache_file_path) {
         return;
     }
@@ -66,6 +74,8 @@ void Cache::read_cache_from_file() {
 }
 
 void Cache::write_cache_to_file() const {
+    std::lock_guard lock(mutex_);
+
     if (!cache_file_path) {
         return;
     }
