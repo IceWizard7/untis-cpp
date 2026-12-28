@@ -1,5 +1,8 @@
 #include "period.hpp"
 
+#include <algorithm>
+#include <format>
+
 #include "config.hpp"
 #include "utils/all.hpp"
 

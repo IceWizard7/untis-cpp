@@ -2,6 +2,8 @@
 
 #define MAX_CONCURRENCY_WEBSITE_CAPTURE 1000
 
+#include <cstdint>
+#include <map>
 #include <semaphore>
 #include <vector>
 #include "period.hpp"

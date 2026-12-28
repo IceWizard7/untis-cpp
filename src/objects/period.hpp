@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <vector>
 
 #include "base_entity/class.hpp"
 #include "base_entity/room.hpp"

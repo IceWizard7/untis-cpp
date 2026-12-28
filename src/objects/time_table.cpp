@@ -3,6 +3,9 @@
 #include <atomic>
 #include <bitset>
 #include <exception>
+#include <format>
+#include <sstream>
+#include <thread>
 
 #include "config.hpp"
 #include "utils/all.hpp"

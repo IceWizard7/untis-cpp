@@ -1,5 +1,6 @@
 #include "render.hpp"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <fstream>

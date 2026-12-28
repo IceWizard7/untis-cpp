@@ -1,7 +1,11 @@
 #include "session.hpp"
 
+#include <algorithm>
+#include <array>
+#include <format>
 #include <iostream>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 

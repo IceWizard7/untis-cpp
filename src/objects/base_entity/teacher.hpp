@@ -1,6 +1,7 @@
 #pragma once
 
 #include <unordered_set>
+#include <variant>
 #include "base_entity.hpp"
 
 class Teacher final : public Base_Entity {
