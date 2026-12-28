@@ -267,8 +267,8 @@ json Session::rpc_request(const str &method, const json &params, const bool retr
 }
 
 
-json Session::rpc_request_with_session(cpr::Session &http, const str &method, const json &params,
-                                       bool retry_on_authentication_error) {
+json Session::post_rpc(cpr::Session &http, const str &method, const json &params,
+                       const std::optional<str> &jsessionid) {
     json payload = {{"id", make_rpc_request_id()},
                     {"method", method},
                     {"params", params},
@@ -283,20 +283,25 @@ json Session::rpc_request_with_session(cpr::Session &http, const str &method, co
     }
     http.SetHeader(cpr::Header{{"Content-Type", "application/json"}});
 
-    cpr::Cookies cookies;
-    if (my_jsessionid) {
-        http.SetCookies(cpr::Cookies{{"JSESSIONID", *my_jsessionid}});
+    if (jsessionid) {
+        http.SetCookies(cpr::Cookies{{"JSESSIONID", *jsessionid}});
     } else {
         http.SetCookies(cpr::Cookies{});
     }
 
     http.SetBody(cpr::Body{payload.dump()});
 
-    json data = post_json_with_retries([&http] { return http.Post(); }, method);
+    return post_json_with_retries([&http] { return http.Post(); }, method);
+}
+
+json Session::rpc_request_with_session(cpr::Session &http, const str &method, const json &params,
+                                       bool retry_on_authentication_error) {
+    const auto jsessionid = current_jsessionid();
+    json data = post_rpc(http, method, params, jsessionid);
 
     if (data.contains("error")) {
-        auto error = data["error"];
-        str msg = error.value("message", "");
+        const json &error = data["error"];
+        const str msg = error.value("message", "");
 
         if (msg == "not authenticated") {
             logger.log_warning(std::format("WebUntis API NotAuthenticatedError ({}): {}", method, error.dump()));
@@ -304,24 +309,32 @@ json Session::rpc_request_with_session(cpr::Session &http, const str &method, co
             if (retry_on_authentication_error) {
                 logger.log_debug("Logging in & retrying Authentication...");
 
-                auto call_id = get_unique_uuid();
+                const auto call_id = get_unique_uuid();
 
                 log_in(call_id);
-                auto result = rpc_request_with_session(http, method, params, false);
-                log_out(call_id);
-
-                return result;
+                try {
+                    // log_in does nothing if another caller is active, even if the session has expired
+                    renew_login(jsessionid);
+                    // A new handle, so cookies of the expired session are not sent again
+                    cpr::Session retry_http;
+                    auto result = rpc_request_with_session(retry_http, method, params, false);
+                    log_out(call_id);
+                    return result;
+                } catch (...) {
+                    log_out(call_id);
+                    throw;
+                }
             }
 
-            throw NotAuthenticatedError(error);
+            throw NotAuthenticatedError(error.dump());
         }
 
         if (msg.find("no right for ") != str::npos) {
-            throw NoRightForMethod(error, method);
+            throw NoRightForMethod(error.dump(), method);
         }
 
         if (msg.find("Method not found") != str::npos) {
-            throw MethodNotFound(error, method);
+            throw MethodNotFound(error.dump(), method);
         }
 
         throw std::runtime_error(std::format("WebUntis API Error ({}): {}", method, error.dump()));
@@ -354,57 +367,89 @@ json Session::create_date_param(const date start, const date end, const json &kw
     return params;
 }
 
+void Session::authenticate() {
+    const json &params = {{"user", username}, {"password", password}, {"client", client}};
+
+    // Use raw request for login to catch the session ID
+    json payload = {    {"id", make_rpc_request_id()},
+                    {"method", "authenticate"},
+                    {"params", params},
+                    {"jsonrpc", "2.0"}};
+
+    str url = std::format("{}/jsonrpc.do?school={}", server, school);
+
+    cpr::Header headers{{"Content-Type", "application/json"}};
+
+    json data = post_json_with_retries(
+        [this, &url, &headers, &payload] {
+            return cpr::Post(cpr::Url{url}, headers, cpr::Body{payload.dump()},
+                             cpr::Timeout{strict_timetable_parsing ? 30000 : 0},
+                             cpr::Redirect{!strict_timetable_parsing});
+        },
+        "authenticate"
+    );
+
+    if (data.contains("error")) {
+        auto error = data["error"];
+        throw std::runtime_error(std::format("Login failed: {}", error.dump()));
+    }
+
+    auto result = data["result"];
+
+    // Set the session ID last, so a malformed response does not leave a half-finished login
+    my_person_type = result["personType"];
+    my_person_id = result["personId"];
+    my_klasse_id = result["klasseId"];
+    my_jsessionid = result["sessionId"];
+
+    logger.log_info(std::format("Logged in ({})!", session_name));
+}
+
+std::optional<str> Session::current_jsessionid() const {
+    std::lock_guard lock(login_mutex_);
+    return my_jsessionid;
+}
+
 void Session::log_in(const uuid &unique_id) {
+    std::lock_guard lock(login_mutex_);
+
     if (active_session_uuids.empty()) {
-        const json &params = {{"user", username}, {"password", password}, {"client", client}};
-
-        // Use raw request for login to catch the session ID
-        json payload = {    {"id", make_rpc_request_id()},
-                        {"method", "authenticate"},
-                        {"params", params},
-                        {"jsonrpc", "2.0"}};
-
-        str url = std::format("{}/jsonrpc.do?school={}", server, school);
-
-        cpr::Header headers{{"Content-Type", "application/json"}};
-
-        json data = post_json_with_retries(
-            [this, &url, &headers, &payload] {
-                return cpr::Post(cpr::Url{url}, headers, cpr::Body{payload.dump()},
-                                 cpr::Timeout{strict_timetable_parsing ? 30000 : 0},
-                                 cpr::Redirect{!strict_timetable_parsing});
-            },
-            "authenticate"
-        );
-
-        if (data.contains("error")) {
-            auto error = data["error"];
-            throw std::runtime_error(std::format("Login failed: {}", error.dump()));
-        }
-
-        auto result = data["result"];
-
-        my_jsessionid = result["sessionId"];
-        my_person_type = result["personType"];
-        my_person_id = result["personId"];
-        my_klasse_id = result["klasseId"];
-
-        logger.log_info(std::format("Logged in ({})!", session_name));
+        authenticate();
     }
     active_session_uuids.insert(unique_id);
 }
 
-void Session::log_out(const uuid &unique_id) {
-    active_session_uuids.erase(unique_id);
-    if (active_session_uuids.empty() && my_jsessionid.has_value()) {
-        try {
-            rpc_request("logout", {});
-        } catch (const std::exception &) {
-        }
-        my_jsessionid.reset();
+void Session::renew_login(const std::optional<str> &expired_jsessionid) {
+    std::lock_guard lock(login_mutex_);
 
-        logger.log_info(std::format("Logged out ({})!", session_name));
+    if (my_jsessionid == expired_jsessionid) {
+        authenticate();
     }
+}
+
+void Session::log_out(const uuid &unique_id) {
+    std::optional<str> jsessionid;
+
+    {
+        std::lock_guard lock(login_mutex_);
+
+        active_session_uuids.erase(unique_id);
+        if (!active_session_uuids.empty() || !my_jsessionid.has_value()) {
+            return;
+        }
+
+        jsessionid = std::move(my_jsessionid);
+        my_jsessionid.reset();
+    }
+
+    // Uses the old session ID directly, so it can't affect a login that starts in the meantime
+    try {
+        cpr::Session http;
+        post_rpc(http, "logout", {}, jsessionid);
+    } catch (const std::exception &) {
+    }
+
+    logger.log_info(std::format("Logged out ({})!", session_name));
 }
 
 std::vector<Class> Session::all_klassen(const std::optional<int> schoolyear_id) {
@@ -879,12 +924,21 @@ json Session::class_reg_category_groups() {
 }
 
 [[nodiscard]] TimeTable Session::my_timetable(const date &start, const date &end, const std::optional<int> schoolyear_id) {
-    if (!my_person_id.has_value() || !my_person_type.has_value()) {
+    std::optional<int> person_id;
+    std::optional<int> person_type;
+
+    {
+        std::lock_guard lock(login_mutex_);
+        person_id = my_person_id;
+        person_type = my_person_type;
+    }
+
+    if (!person_id.has_value() || !person_type.has_value()) {
         throw std::runtime_error("Person ID or Type not available. Are you logged in?");
     }
     json options = {{"startDate", format_date(start)},
                     {"endDate", format_date(end)},
-                    {"element", {{"id", *my_person_id}, {"type", *my_person_type}}},
+                    {"element", {{"id", *person_id}, {"type", *person_type}}},
                     {"showBooking", true},
                     {"showInfo", true},
                     {"showSubstText", true},
@@ -897,7 +951,7 @@ json Session::class_reg_category_groups() {
             json::array({
                 format_date(start),
                 format_date(end),
-                {{"id", *my_person_id}, {"type", *my_person_type}},
+                {{"id", *person_id}, {"type", *person_type}},
                 schoolyear_id.has_value() ? json(*schoolyear_id) : json(nullptr)
             }),
             [this, options, schoolyear_id] {
@@ -957,13 +1011,13 @@ std::map<str, std::variant<str, int, json>> Session::get_teacher_from_search(con
 
 void Session::multithread_worker(
         std::map<str, TimeTable> &raw_result,
-        std::optional<std::tuple<str, std::exception>> &error_result, std::mutex &raw_result_lock,
+        std::optional<std::tuple<str, str>> &error_result, std::mutex &raw_result_lock,
         const Class &klasse, date start, date end, str function_name, const uuid &call_id,
         int max_attempts, const std::optional<int> schoolyear_id) {
     max_attempts = max_attempts > 1 ? max_attempts : 1;
 
     std::optional<std::map<str, TimeTable>> entry = std::nullopt;
-    std::optional<std::tuple<str, std::exception>> error_entry = std::nullopt;
+    std::optional<std::tuple<str, str>> error_entry = std::nullopt;
 
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         try {
@@ -981,7 +1035,7 @@ void Session::multithread_worker(
             if (attempt == max_attempts - 1) {
                 entry = std::nullopt;
                 error_entry = {
-                        std::format("{}: []", Config::LanguageConfig::unexpected_error, Logger::current_time()), e};
+                        std::format("{}: []", Config::LanguageConfig::unexpected_error, Logger::current_time()), e.what()};
             } else {
                 std::this_thread::sleep_for(std::chrono::duration<double>(0.5 * (attempt + 1)));
             }
@@ -1004,11 +1058,11 @@ void Session::multithread_worker(
     }
 }
 
-std::variant<std::tuple<str, std::exception>, std::map<str, TimeTable>> Session::multithreading_result(
+std::variant<std::tuple<str, str>, std::map<str, TimeTable>> Session::multithreading_result(
         float sleep_time, int max_threads, date start, date end, const str &function_name,
         bool logging, const uuid &call_id, bool log_out_afterwards, int max_attempts, const std::optional<int> schoolyear_id) {
     std::map<str, TimeTable> raw_result;
-    std::optional<std::tuple<str, std::exception>> error_result;
+    std::optional<std::tuple<str, str>> error_result;
     std::mutex raw_result_lock;
 
     std::vector<Class> viable_klassen;

@@ -1,6 +1,8 @@
 #include "time_table.hpp"
 
+#include <atomic>
 #include <bitset>
+#include <exception>
 
 #include "config.hpp"
 #include "utils/all.hpp"
@@ -1284,24 +1286,45 @@ TimeTable::capture_all_images(const int concurrency_website_capture,
     std::counting_semaphore<MAX_CONCURRENCY_WEBSITE_CAPTURE> sem(concurrency_website_capture);
     std::map<str, std::vector<uint8_t> > results;
     std::mutex results_mutex;
+    std::exception_ptr first_error; // Guarded by results_mutex
+    std::atomic<bool> failed{false};
     std::vector<std::thread> threads;
     threads.reserve(pages.size());
 
     for (const auto &[table_name, html_content]: pages) {
         threads.emplace_back([&, table_name, html_content]() {
             sem.acquire();
-            const str filename =
-                    Renderer::sanitize_filename(std::get<0>(table_name) + " " + std::get<1>(table_name) + ".png");
-            auto image = Renderer::base64_decode(Config::renderer.generate_base64_image(html_content));
-            sem.release();
 
-            std::lock_guard<std::mutex> lock(results_mutex);
-            results[filename] = std::move(image);
+            // An exception that leaves a thread would terminate the whole process
+            try {
+                // After a failure, skip the remaining pages instead of waiting for every timeout
+                if (!failed) {
+                    const str filename =
+                            Renderer::sanitize_filename(std::get<0>(table_name) + " " + std::get<1>(table_name) + ".png");
+                    auto image = Renderer::base64_decode(Config::renderer.generate_base64_image(html_content));
+
+                    std::lock_guard<std::mutex> lock(results_mutex);
+                    results[filename] = std::move(image);
+                }
+            } catch (...) {
+                failed = true;
+
+                std::lock_guard<std::mutex> lock(results_mutex);
+                if (!first_error) {
+                    first_error = std::current_exception();
+                }
+            }
+
+            sem.release();
         });
     }
 
     for (auto &t: threads)
         t.join();
+
+    if (first_error) {
+        std::rethrow_exception(first_error);
+    }
 
     return results;
 }

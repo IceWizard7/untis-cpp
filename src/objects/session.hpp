@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <variant>
 #include <cpr/cpr.h>
@@ -211,7 +213,7 @@ public:
         const str &surname, const str &fore_name,
         int dob = 0);
 
-    [[nodiscard]] std::variant<std::tuple<str, std::exception>, std::map<str, TimeTable>> multithreading_result(
+    [[nodiscard]] std::variant<std::tuple<str, str>, std::map<str, TimeTable>> multithreading_result(
         float sleep_time, int max_threads,
         date start, date end,
         const str &function_name, bool logging, const uuid &call_id,
@@ -229,7 +231,8 @@ public:
     [[nodiscard]] std::optional<double> cache_file_last_changed() const;
 
 private:
-    // Internal session tracking
+    // Internal session tracking; guarded by login_mutex_
+    mutable std::mutex login_mutex_;
     std::optional<str> my_jsessionid;
     std::optional<int> my_person_type;
     std::optional<int> my_person_id;
@@ -264,7 +267,7 @@ private:
 
     void multithread_worker(
         std::map<str, TimeTable> &raw_result,
-        std::optional<std::tuple<str, std::exception>> &error_result,
+        std::optional<std::tuple<str, str>> &error_result,
         std::mutex &raw_result_lock,
         const Class &klasse,
         date start, date end,
@@ -272,6 +275,16 @@ private:
         int max_attempts,
         std::optional<int> schoolyear_id = std::nullopt
     );
+
+    // Requires login_mutex_ to be held
+    void authenticate();
+
+    // Replaces an expired session, unless another thread already did
+    void renew_login(const std::optional<str> &expired_jsessionid);
+
+    [[nodiscard]] std::optional<str> current_jsessionid() const;
+
+    json post_rpc(cpr::Session &http, const str &method, const json &params, const std::optional<str> &jsessionid);
 
     json rpc_request_with_session(
         cpr::Session &http, const str &method, const json &params,

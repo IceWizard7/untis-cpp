@@ -3,9 +3,14 @@
 #include <chrono>
 #include <iomanip>
 #include <iostream>
-#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
+
+namespace {
+    // Shared by all loggers, because they all write to std::cout
+    std::mutex log_mutex;
+}
 
 str Logger::current_time() {
     const auto now = std::chrono::system_clock::now();
@@ -18,11 +23,6 @@ str Logger::current_time() {
 }
 
 Logger::Logger() {
-    log_messages[LogLevels::DEBUG] = {};
-    log_messages[LogLevels::INFO] = {};
-    log_messages[LogLevels::WARNING] = {};
-    log_messages[LogLevels::ERROR] = {};
-
     only_log_levels = {LogLevels::INFO, LogLevels::WARNING, LogLevels::ERROR};
 }
 
@@ -30,7 +30,7 @@ Logger::~Logger() = default;
 
 
 void Logger::log(const str &message, LogLevels level) {
-    log_messages[level].push_back(message);
+    std::lock_guard lock(log_mutex);
 
     const str time = current_time();
 
